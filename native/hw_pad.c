@@ -706,7 +706,18 @@ static int poll_mouse(uint32_t *previous,int *moved)
 static int poll_keyboard(uint16_t *held,unsigned *held_count,uint32_t *mods)
 {
     OrbisKeyboardData data;memset(&data,0,sizeof(data));
-    if(keyboard_read(keyboard,&data)) return 0;
+    int rc_read=keyboard_read(keyboard,&data);
+    /* What a read gives once a keyboard is unplugged or plugged again was never recorded: the first
+     * code of each run of failures goes to the log, and the read that ends it (not the keys: they may
+     * be a password). */
+    static int read_failing,read_logged;
+    if(rc_read) {
+        if(!read_failing && read_logged<16) {++read_logged;fprintf(stderr,"PWBOOT keyboard_read rc=0x%08x handle=0x%08x\n",(unsigned)rc_read,(unsigned)keyboard);}
+        read_failing=1;
+        return 0;
+    }
+    if(read_failing && read_logged<16) {++read_logged;fprintf(stderr,"PWBOOT keyboard_read recovered handle=0x%08x\n",(unsigned)keyboard);}
+    read_failing=0;
     int changed=0;unsigned n=data.nkeys>32?32:(unsigned)data.nkeys;
     for(unsigned bit=0;bit<8;bit++) {
         uint32_t now=data.mods&(1u<<bit),before=*mods&(1u<<bit);
@@ -734,17 +745,34 @@ static int poll_keyboard(uint16_t *held,unsigned *held_count,uint32_t *mods)
     return changed;
 }
 /* Mouse and keyboard, opened by the input thread on its first poll (W031 showed that
- * loading these modules does not disturb the controller). */
-static void open_usb_devices(void)
+ * loading these modules does not disturb the controller). An open that gives no handle used to
+ * leave that device off until the title restarted, even once it was plugged in: the input thread
+ * now tries such an open again about once a second (retry_usb_devices). */
+enum {USB_RETRY_READS=64};  /* 64 polls of POLL_US: about once a second */
+static int usb_mouse_ready,usb_keyboard_ready;  /* module loaded, its functions found and initialized */
+static void open_usb_mouse(int attempt)
 {
     /* merged: every connected mouse feeds the one handle */
+    PwMouseOpenParam merged={1,{0}};
+    mouse=mouse_open(input_user,0,0,&merged);
+    /* the first attempt, then only the one that succeeds: a retry each second is not logged */
+    if(!attempt || mouse>=0)
+        fprintf(stderr,"PWBOOT mouse_open user=%d attempt=%d handle=0x%08x\n",input_user,attempt,(unsigned)mouse);
+}
+static void open_usb_keyboard(int attempt)
+{
+    keyboard=keyboard_open(input_user,0,0,NULL);
+    if(!attempt || keyboard>=0)
+        fprintf(stderr,"PWBOOT keyboard_open user=%d attempt=%d handle=0x%08x\n",input_user,attempt,(unsigned)keyboard);
+}
+static void open_usb_devices(void)
+{
     int module=load_library("libSceMouse.sprx",ORBIS_SYSMODULE_MOUSE,0);
     mouse_init=symbol(module,"sceMouseInit");mouse_open=symbol(module,"sceMouseOpen");mouse_read=symbol(module,"sceMouseRead");
     if(mouse_init && mouse_open && mouse_read) {
-        PwMouseOpenParam merged={1,{0}};
         int rc_mouse_init=mouse_init();
-        mouse=mouse_open(input_user,0,0,&merged);
-        fprintf(stderr,"PWBOOT mouse_open init=0x%08x handle=0x%08x\n",(unsigned)rc_mouse_init,(unsigned)mouse);
+        fprintf(stderr,"PWBOOT mouse_init rc=0x%08x\n",(unsigned)rc_mouse_init);
+        usb_mouse_ready=1;open_usb_mouse(0);
     }
     module=load_library("libSceKeyboard.sprx",ORBIS_SYSMODULE_KEYBOARD,0);
     if(module<0) module=load_library("libSceKeyboard.sprx",ORBIS_SYSMODULE_INTERNAL_KEYBOARD,1);
@@ -752,9 +780,25 @@ static void open_usb_devices(void)
     keyboard_read=symbol(module,"sceKeyboardReadState");
     if(keyboard_init && keyboard_open && keyboard_read) {
         int rc_keyboard_init=keyboard_init();
-        keyboard=keyboard_open(input_user,0,0,NULL);
-        fprintf(stderr,"PWBOOT keyboard_open init=0x%08x handle=0x%08x\n",(unsigned)rc_keyboard_init,(unsigned)keyboard);
+        fprintf(stderr,"PWBOOT keyboard_init rc=0x%08x\n",(unsigned)rc_keyboard_init);
+        usb_keyboard_ready=1;open_usb_keyboard(0);
     }
+}
+static void retry_usb_devices(unsigned reads)
+{
+    static int attempts;
+    if(reads%USB_RETRY_READS || !((usb_mouse_ready && mouse<0) || (usb_keyboard_ready && keyboard<0))) return;
+    ++attempts;
+    /* no signed-in user at the start (sceUserServiceGetInitialUser failed): ask again */
+    if(input_user<0) {
+        int user=-1;
+        if(!sceUserServiceGetInitialUser(&user) && user>=0) {
+            input_user=user;fprintf(stderr,"PWBOOT input_user user=%d attempt=%d\n",user,attempts);
+        }
+        if(input_user<0) return;
+    }
+    if(usb_mouse_ready && mouse<0) open_usb_mouse(attempts);
+    if(usb_keyboard_ready && keyboard<0) open_usb_keyboard(attempts);
 }
 /* W059: one wake socket pair per Wine thread. All threads used to register dups of a
  * single socket with the in-process server, which turns a queue's polling off after each
@@ -848,6 +892,7 @@ static void *poll_input(void *unused)
         ++reads;
         /* W031 showed the USB modules do not disturb the controller: open them at once. */
         if(reads==1) open_usb_devices();
+        else retry_usb_devices(reads);  /* a mouse or keyboard whose open gave no handle */
         if(profile_request_kind) profile_apply_request(&pad_buttons);  /* W213: guest profiles */
         take_pointer();  /* 04.26: the stick and touchpad move from where the cursor is */
         if(pad>=0) changed|=poll_controller(reads,&pad_buttons,&moved);
