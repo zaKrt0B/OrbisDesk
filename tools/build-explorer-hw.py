@@ -2773,6 +2773,38 @@ revise('desktop.c','    desktopshellbrowserwindow_init();\n    shellwindows_init
        '    { extern void orbis_overlay_registry_start(void); orbis_overlay_registry_start(); }\n'
        '    desktopshellbrowserwindow_init();\n    shellwindows_init();',
        '04.58: renderer queries are available immediately after desktop startup.')
+# Kiosk: OrbisDesk as the console's whole system. With C:\orbis\kiosk.on present the Start menu offers
+# no "Exit desktop" (the item that ends the title); deleting the file, from the file manager or over FTP
+# (/data/wine-prefix/drive_c/orbis/kiosk.on), gives it back at the menu's next opening. The PS button
+# still leaves the title, as the system's own way out. The runtime installer deletes only files that
+# earlier builds shipped (native/hw_install.h), so the file stays across updates.
+revise('startmenu.c','static int orbis_root_mode(void)\n','''/* kiosk: C:\\\\orbis\\\\kiosk.on present; read at each opening of the menu */
+static BOOL orbis_kiosk(void)
+{
+    static int logged = -1;
+    BOOL on = GetFileAttributesW( L"C:\\\\orbis\\\\kiosk.on" ) != INVALID_FILE_ATTRIBUTES;
+
+    if (logged != on) ERR( "PWKIOSK on=%d\\n", on );
+    logged = on;
+    return on;
+}
+
+static int orbis_root_mode(void)
+''','Kiosk: kiosk.on in C:/orbis hides the Start menu Exit.')
+revise('startmenu.c','''    LoadStringW(NULL, IDS_EXIT_LABEL, label, ARRAY_SIZE(label));
+    mii.fMask = MIIM_STRING|MIIM_ID|MIIM_BITMAP;
+    mii.dwTypeData = label;
+    mii.hbmpItem = HBMMENU_CALLBACK;
+    mii.wID = MENU_ID_EXIT;
+    InsertMenuItemW(root_menu.menuhandle, -1, TRUE, &mii);''','''    if (!orbis_kiosk())  /* kiosk: no way out of the system from its own menu */
+    {
+        LoadStringW(NULL, IDS_EXIT_LABEL, label, ARRAY_SIZE(label));
+        mii.fMask = MIIM_STRING|MIIM_ID|MIIM_BITMAP;
+        mii.dwTypeData = label;
+        mii.hbmpItem = HBMMENU_CALLBACK;
+        mii.wID = MENU_ID_EXIT;
+        InsertMenuItemW(root_menu.menuhandle, -1, TRUE, &mii);
+    }''','Kiosk: the Exit item only without kiosk.on in C:/orbis.')
 subprocess.run(['python3',str(ROOT/'tools/patch-explorer-open.py'),str(overlay)],check=True)
 revisions.append({'path':'desktop.c','why':'W106: copy WFM file-open requests and resolve them on Explorer desktop thread.'})
 dry=subprocess.run(['make','-n']+[f'-W../../source/programs/explorer/{u}.c' for u in UNITS]+
