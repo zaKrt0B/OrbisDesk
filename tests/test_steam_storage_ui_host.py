@@ -31,7 +31,12 @@ extern "C" void steam_ui_end(const char* summary){pages.push_back(summary);}
 extern "C" unsigned steam_ui_wait(unsigned mask){assert(!buttons.empty());auto n=buttons.front();buttons.pop_front();assert(n&mask);return n;}
 extern "C" unsigned steam_ui_take(){return 0;}
 static int launch_plans=0;
-static void RefreshLaunchPlan(std::uint32_t){++launch_plans;}
+// steam_client.cpp declares both before it includes the storage menu (steam_bigpicture.inc.cpp defines them):
+// RefreshLaunchPlan says whether the plan changed, ShortcutThroughLauncher whether the game's shortcut asks
+// Big Picture (its ColdClient loader) rather than starting the game itself
+static bool RefreshLaunchPlan(std::uint32_t){++launch_plans;return true;}
+static int launcher_asked=0;
+static bool ShortcutThroughLauncher(std::uint32_t app,const std::string& root){++launcher_asked;assert(app==70&&!root.empty());return false;}
 static bool ColdClientOn(const std::string&){return false;}
 #define trace_note(...) note(__VA_ARGS__)  // steam_client.cpp: traces on in this check
 #include "steam_storage_ui.inc.cpp"
@@ -52,6 +57,7 @@ int main(int argc,char**argv){
  assert(buttons.empty()&&!fs::exists(in+"/70")&&KnownInstalledGame(70));
  assert(seen("CURRENT LOCATION")&&seen("MOVE GAME")&&seen("FREE ON E: AFTER THE MOVE"));
  assert(pages.back().find("Game moved")!=std::string::npos&&pages.back().find("E:\\Steam Games\\70")!=std::string::npos);
+ assert(launcher_asked==1);  // the moved game's shortcuts were written once, for its new folder
  fs::current_path("/");fs::remove_all(home);std::cout<<"PASS actual storage picker, space labels, default toggle, running-game refusal and move flow"<<std::endl;
 }
 '''
